@@ -26,6 +26,7 @@ const MENU = [
   { id: 'pemeliharaan', t: 'Pemeliharaan', i: 'bi-tools' },
   { id: 'mutasi', t: 'Mutasi & Hapus', i: 'bi-shuffle', r: WR },
   { id: 'cekfisik', t: 'Cek Fisik', i: 'bi-clipboard-check', r: WR },
+  { id: 'label', t: 'Cetak Label', i: 'bi-tags', r: WR },
   { id: 'laporan', t: 'Laporan', i: 'bi-file-earmark-bar-graph' },
   { id: 'master', t: 'Master Data', i: 'bi-collection', r: WR },
   { id: 'pengaturan', t: 'Pengaturan', i: 'bi-gear' }
@@ -1213,7 +1214,7 @@ const REPORTS = [
   { k: 'pemeliharaan', t: 'Laporan Pemeliharaan', d: 'Riwayat servis dan biaya pemeliharaan.', f: ['dari', 'sampai'], ic: 'bi-tools' },
   { k: 'cekfisik', t: 'Laporan Cek Fisik', d: 'Hasil pencocokan aset pada satu periode.', f: ['periode'], ic: 'bi-clipboard-check' },
   { k: 'susut', t: 'Rekap Penyusutan Aset', d: 'Akumulasi penyusutan dan nilai buku (garis lurus).', f: ['asof'], ic: 'bi-graph-down-arrow', needSus: true },
-  { k: 'label', t: 'Cetak Label QR', d: 'Stiker QR aset, 24 label per halaman A4 (PDF).', f: ['gol', 'lok'], ic: 'bi-qr-code', pdfOnly: true }
+  { k: 'label', t: 'Cetak Label QR (semua hasil filter)', d: 'Mencetak label untuk semua aset sesuai filter, memakai pengaturan kertas dari menu Cetak Label. Untuk memilih aset manual, gunakan menu Cetak Label.', f: ['gol', 'lok'], ic: 'bi-qr-code', pdfOnly: true }
 ];
 PAGES.laporan = function () {
   const list = REPORTS.filter(r => !r.needSus || susOn());
@@ -1371,27 +1372,119 @@ ACT.repXls = el => withBtn(el, async () => {
   window.XLSX.writeFile(wb, def.file + '_' + today() + '.xlsx');
   toast('File Excel diunduh.', 'ok');
 });
-async function labelPdf(list) {
-  if (!list.length) throw new Error('Tidak ada aset untuk dicetak.');
-  await lib('qr'); await libPdf();
-  const doc = new window.jspdf.jsPDF({ unit: 'mm', format: 'a4' });
-  const cols = 3, rows = 8, lw = 66, lh = 34, mx = 6, my = 12.5, per = cols * rows;
-  list.forEach((a, i) => {
-    if (i > 0 && i % per === 0) doc.addPage();
-    const p = i % per, x = mx + (p % cols) * lw, y = my + Math.floor(p / cols) * lh;
-    doc.setDrawColor(190, 205, 235); doc.setLineWidth(0.2); doc.roundedRect(x + 1, y + 1, lw - 2, lh - 2, 2, 2);
-    const q = qrObj(a.KodeRegister), n = q.getModuleCount(), sz = 26, cell = sz / (n + 2);
-    doc.setFillColor(0, 0, 0);
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (q.isDark(r, c)) doc.rect(x + 3 + cell + c * cell, y + 4 + cell + r * cell, cell + 0.02, cell + 0.02, 'F');
-    const tx = x + 3 + sz + 2;
-    doc.setTextColor(15, 27, 51); doc.setFont('helvetica', 'bold'); doc.setFontSize(9.5); doc.text(a.KodeRegister, tx, y + 8);
-    doc.setFont('helvetica', 'normal'); doc.setFontSize(7.5);
-    doc.text(doc.splitTextToSize(a.Nama, lw - sz - 9).slice(0, 3), tx, y + 12.5);
-    doc.setFontSize(6.5); doc.setTextColor(90, 107, 140);
-    doc.text('Aset Desa ' + (S.cfg.namaDesa || ''), tx, y + lh - 5);
-    doc.text(String(a.Tahun || ''), tx, y + lh - 8.5);
+// ── Cetak label: pengaturan kertas + pilih aset manual ──
+const PAPER = { A4: [210, 297], F4: [215, 330], Letter: [215.9, 279.4], A5: [148, 210] };
+const mm1 = v => Math.round(v * 10) / 10;
+function mkPreset(t, paper, lw, lh, cols, rows) {
+  const d = PAPER[paper];
+  return { t: t, paper: paper, lw: lw, lh: lh, ml: mm1((d[0] - cols * lw) / 2), mt: mm1((d[1] - rows * lh) / 2), gx: 0, gy: 0 };
+}
+const LBL_PRESETS = {
+  p24: mkPreset('24 label/lembar (3 x 8), 64 x 34 mm', 'A4', 64, 34, 3, 8),
+  p21: mkPreset('21 label/lembar (3 x 7), 63,5 x 38,1 mm', 'A4', 63.5, 38.1, 3, 7),
+  p40: mkPreset('40 label/lembar (4 x 10), 48,5 x 25,4 mm', 'A4', 48.5, 25.4, 4, 10),
+  p65: mkPreset('65 label/lembar (5 x 13), 38,1 x 21,2 mm', 'A4', 38.1, 21.2, 5, 13),
+  p12: mkPreset('12 label/lembar (2 x 6), 99,1 x 42,3 mm', 'A4', 99.1, 42.3, 2, 6)
+};
+const LBL_DEF = { preset: 'p24', paper: 'A4', pw: 210, ph: 297, orient: 'portrait', lw: 64, lh: 34, mt: 12.5, ml: 9, gx: 0, gy: 0,
+  qr: 24, layout: 'kiri', font: 8, instansi: '', logo: '', show: { logo: true, instansi: true, nama: true, kode: true, tahun: true, sumber: true, lokasi: false }, border: true, start: 1, copies: 1 };
+function lblCfg() {
+  if (S.lbl) return S.lbl;
+  let c = {};
+  try { c = JSON.parse(store.get('simaset_label_v1') || '{}'); } catch (e) { c = {}; }
+  S.lbl = Object.assign({}, LBL_DEF, c, { show: Object.assign({}, LBL_DEF.show, c.show || {}) });
+  return S.lbl;
+}
+function lblSave() { store.set('simaset_label_v1', JSON.stringify(S.lbl)); }
+function lblGrid(c) {
+  const b = c.paper === 'Custom' ? [Number(c.pw) || 210, Number(c.ph) || 297] : PAPER[c.paper] || PAPER.A4;
+  const sh = Math.min(b[0], b[1]), lg = Math.max(b[0], b[1]);
+  const W = c.orient === 'landscape' ? lg : sh, H = c.orient === 'landscape' ? sh : lg;
+  const lw = Number(c.lw) || 0, lh = Number(c.lh) || 0, gx = Number(c.gx) || 0, gy = Number(c.gy) || 0, ml = Number(c.ml) || 0, mt = Number(c.mt) || 0;
+  const cols = lw > 0 ? Math.floor((W - 2 * ml + gx + 0.01) / (lw + gx)) : 0;
+  const rows = lh > 0 ? Math.floor((H - 2 * mt + gy + 0.01) / (lh + gy)) : 0;
+  return { W: W, H: H, cols: Math.max(cols, 0), rows: Math.max(rows, 0), per: Math.max(cols, 0) * Math.max(rows, 0) };
+}
+function lblInstansi(c) { return String(c.instansi || '').trim() || (S.cfg.namaDesa ? 'Pemerintah Desa ' + S.cfg.namaDesa : 'Pemerintah Desa'); }
+function drawLabel(doc, a, x, y, c) {
+  const w = Number(c.lw), h = Number(c.lh), pad = Math.min(2, w / 15), fs = Number(c.font) || 8, atas = c.layout === 'atas';
+  if (c.border) { doc.setDrawColor(150, 170, 210); doc.setLineWidth(0.2); doc.roundedRect(x, y, w, h, 1.5, 1.5); }
+  // ── kepala: logo + nama instansi ──
+  const useLogo = !!(c.show.logo && c.logo), useInst = !!c.show.instansi;
+  let hh = 0;
+  if (useLogo || useInst) {
+    const ls = Math.min(8, h * 0.22);
+    hh = ls + pad * 1.4;
+    let tx0 = x + pad;
+    if (useLogo) { try { doc.addImage(c.logo, 'PNG', x + pad, y + pad * 0.7, ls, ls); tx0 += ls + pad * 0.8; } catch (e) { /* logo rusak: lewati */ } }
+    if (useInst) {
+      const f = Math.max(fs - 1.5, 5);
+      doc.setFont('helvetica', 'bold'); doc.setFontSize(f); doc.setTextColor(15, 27, 51);
+      const lines = doc.splitTextToSize(lblInstansi(c).toUpperCase(), x + w - pad - tx0).slice(0, 2), lh2 = f * 0.3528 * 1.2;
+      let ty = y + pad * 0.7 + (ls - lines.length * lh2) / 2;
+      lines.forEach(t => { doc.text(t, tx0, ty, { baseline: 'top' }); ty += lh2; });
+    }
+    doc.setDrawColor(190, 205, 235); doc.setLineWidth(0.2); doc.line(x + pad, y + hh, x + w - pad, y + hh);
+  }
+  // ── isi: QR + keterangan ──
+  const bx = x, by = y + hh, bw = w, bh = h - hh;
+  const qrS = Math.max(6, atas ? Math.min(Number(c.qr), bh * 0.48, bw - 2 * pad) : Math.min(Number(c.qr), bh - 2 * pad, bw * 0.6));
+  const q = qrObj(a.KodeRegister), n = q.getModuleCount(), cell = qrS / (n + 2);
+  const qx = atas ? bx + (bw - qrS) / 2 : bx + pad, qy = atas ? by + pad * 0.6 : by + (bh - qrS) / 2;
+  doc.setFillColor(0, 0, 0);
+  for (let r = 0; r < n; r++) for (let k = 0; k < n; k++) if (q.isDark(r, k)) doc.rect(qx + cell + k * cell, qy + cell + r * cell, cell + 0.02, cell + 0.02, 'F');
+  const tx = atas ? bx + bw / 2 : qx + qrS + pad, tw = atas ? bw - 2 * pad : bx + bw - pad - (qx + qrS + pad);
+  const ty0 = atas ? qy + qrS + pad * 0.4 : by + pad * 0.6, bottom = y + h - pad * 0.5;
+  const parts = [];
+  if (c.show.nama) parts.push({ t: a.Nama, s: fs + 0.5, b: true, wrap: true });
+  if (c.show.kode) parts.push({ t: a.KodeRegister, s: fs, mono: true });
+  const meta = [];
+  if (c.show.tahun && a.Tahun) meta.push('Tahun ' + a.Tahun);
+  if (c.show.sumber && a.SumberDana) meta.push(a.SumberDana);
+  if (meta.length) parts.push({ t: meta.join(' | '), s: Math.max(fs - 1, 5), g: true, wrap: true });
+  if (c.show.lokasi && a._lok) parts.push({ t: a._lok.Nama, s: Math.max(fs - 1.5, 5), g: true, wrap: true });
+  const lines = [];
+  parts.forEach(p => {
+    doc.setFont(p.mono ? 'courier' : 'helvetica', p.b ? 'bold' : 'normal'); doc.setFontSize(p.s);
+    (p.wrap ? doc.splitTextToSize(String(p.t), tw) : [String(p.t)]).slice(0, p.b ? 3 : 2).forEach(t => lines.push({ t: t, b: p.b, m: p.mono, s: p.s, g: p.g, h: p.s * 0.3528 * 1.22 }));
   });
-  showPdf(doc, 'Label_QR_Aset_' + today() + '.pdf');
+  let total = 0;
+  lines.forEach(l => { total += l.h; });
+  let ty = atas ? ty0 : Math.max(ty0, by + (bh - Math.min(total, bottom - ty0)) / 2);
+  lines.forEach(l => {
+    if (ty + l.h > bottom + 0.2) return; // tidak muat: baris berprioritas rendah dibuang
+    doc.setFont(l.m ? 'courier' : 'helvetica', l.b ? 'bold' : 'normal'); doc.setFontSize(l.s);
+    if (l.g) doc.setTextColor(90, 107, 140); else doc.setTextColor(15, 27, 51);
+    doc.text(l.t, tx, ty, { align: atas ? 'center' : 'left', baseline: 'top' });
+    ty += l.h;
+  });
+  doc.setTextColor(0, 0, 0);
+}
+async function labelPdf(list, opt) {
+  opt = opt || {};
+  const c = lblCfg(), g = lblGrid(c);
+  if (g.per < 1) throw new Error('Ukuran label tidak muat di kertas. Periksa lebar/tinggi label dan margin.');
+  if (!opt.test && !list.length) throw new Error('Pilih minimal satu aset.');
+  const skip = Math.max(0, (Math.floor(Number(c.start)) || 1) - 1);
+  if (!opt.test && skip >= g.per) throw new Error('Posisi mulai (' + (skip + 1) + ') melebihi jumlah label per lembar (' + g.per + ').');
+  await lib('qr'); await libPdf();
+  const doc = new window.jspdf.jsPDF({ orientation: g.W > g.H ? 'landscape' : 'portrait', unit: 'mm', format: [Math.min(g.W, g.H), Math.max(g.W, g.H)] });
+  const items = [], copies = Math.max(1, Math.min(100, Math.floor(Number(c.copies)) || 1));
+  if (opt.test) { for (let i = 0; i < g.per; i++) items.push(null); }
+  else list.forEach(a => { for (let i = 0; i < copies; i++) items.push(a); });
+  let slot = opt.test ? 0 : skip;
+  items.forEach(a => {
+    if (slot >= g.per) { doc.addPage(); slot = 0; }
+    const x = Number(c.ml) + (slot % g.cols) * (Number(c.lw) + Number(c.gx)), y = Number(c.mt) + Math.floor(slot / g.cols) * (Number(c.lh) + Number(c.gy));
+    if (a) drawLabel(doc, a, x, y, c);
+    else {
+      doc.setDrawColor(37, 99, 235); doc.setLineWidth(0.2); doc.setLineDashPattern([1, 1], 0);
+      doc.rect(x, y, Number(c.lw), Number(c.lh)); doc.setLineDashPattern([], 0);
+      doc.setFontSize(7); doc.setTextColor(120); doc.text(String(slot + 1), x + 1.5, y + 3.5); doc.setTextColor(0);
+    }
+    slot++;
+  });
+  showPdf(doc, (opt.test ? 'Uji_Kertas_Label_' : 'Label_QR_Aset_') + today() + '.pdf');
 }
 ACT.labelOne = el => withBtn(el, async () => { const a = M.aset[el.dataset.id]; if (a) await labelPdf([a]); });
 
@@ -1414,6 +1507,126 @@ async function buktiPinjam(id) {
   showPdf(doc, 'Bukti_Peminjaman_' + String(p.Nama).replace(/\W+/g, '_') + '.pdf');
 }
 ACT.pjBukti = el => withBtn(el, () => buktiPinjam(el.dataset.id));
+
+// ════════════════════════════════════════════════════════
+// BAGIAN 12b: HALAMAN CETAK LABEL
+// ════════════════════════════════════════════════════════
+UI.lbl = { q: '', kat: '', lok: '', n: 60, sel: {} };
+function lblFiltered() {
+  const u = UI.lbl, q = u.q.trim().toLowerCase();
+  return activeAset().filter(a => (!u.kat || a.KategoriID === u.kat) && (!u.lok || a.LokasiID === u.lok) &&
+    (!q || (a.Nama + ' ' + a.KodeRegister + ' ' + a.MerkTipe).toLowerCase().indexOf(q) >= 0)).sort(byKode);
+}
+function lblNum(k, label, attrs) {
+  const c = lblCfg();
+  return '<div class="col-6 col-sm-3"><label class="form-label small-x" for="lb_' + k + '">' + label + '</label><input class="form-control" id="lb_' + k + '" type="number" inputmode="decimal" ' + (attrs || 'step="0.1" min="0"') + ' data-inp="lblSet" data-k="' + k + '" value="' + esc(c[k]) + '"></div>';
+}
+function lblSel(k, label, opts, cls) {
+  const c = lblCfg();
+  return '<div class="' + (cls || 'col-6 col-sm-3') + '"><label class="form-label small-x" for="lb_' + k + '">' + label + '</label><select class="form-select" id="lb_' + k + '" data-chg="lblSelect" data-k="' + k + '">' + optList(opts, c[k]) + '</select></div>';
+}
+PAGES.label = function () {
+  const c = lblCfg(), u = UI.lbl;
+  const chk = (k, l) => '<label class="switch-row" style="min-height:46px"><span>' + l + '</span><input type="checkbox" class="sw" data-chg="lblCheck" data-k="' + k + '"' + ((k === 'border' ? c.border : c.show[k]) ? ' checked' : '') + '></label>';
+  container().innerHTML = '<div class="page">' + head('Cetak Label QR', 'Pilih aset secara manual, atur ukuran kertas label, lalu cetak') +
+    '<div class="sticky-bar"><div class="card-x" style="padding:10px 12px"><div class="d-flex align-items-center gap-2 flex-wrap"><div id="lblInfoSel" class="grow" style="flex:1;min-width:150px"></div>' +
+    '<button class="btn btn-primary" type="button" data-act="lblPrint"><i class="bi bi-printer"></i> Cetak PDF</button></div></div></div>' +
+    '<div class="card-x"><div class="card-t"><i class="bi bi-check2-square"></i> 1. Pilih aset</div>' +
+    '<div class="toolbar" style="margin-bottom:8px"><div class="searchbar"><i class="bi bi-search"></i><input class="form-control" type="search" placeholder="Cari nama, kode, atau merk..." value="' + esc(u.q) + '" data-inp="lblQ" aria-label="Cari aset"></div>' +
+    '<div class="filters" style="grid-template-columns:repeat(2,1fr)"><select class="form-select" data-chg="lblF" data-k="kat" aria-label="Kategori"><option value="">Semua kategori</option>' + optList(mapOpts(DB.Kategori.slice().sort((a, b) => (a.KodeGolongan + a.KodeSub).localeCompare(b.KodeGolongan + b.KodeSub)), 'ID', k => k.KodeGolongan + '.' + k.KodeSub + ' ' + k.Nama), u.kat) + '</select>' +
+    '<select class="form-select" data-chg="lblF" data-k="lok" aria-label="Lokasi"><option value="">Semua lokasi</option>' + optList(mapOpts(DB.Lokasi, 'ID', 'Nama'), u.lok) + '</select></div></div>' +
+    '<div class="btn-row mb-3"><button class="btn btn-soft btn-sm-x" type="button" data-act="lblAll"><i class="bi bi-check-all"></i> Pilih semua hasil</button><button class="btn btn-line btn-sm-x" type="button" data-act="lblNone"><i class="bi bi-x-circle"></i> Kosongkan pilihan</button></div>' +
+    '<div id="lblList"></div></div>' +
+    '<div class="card-x"><div class="card-t"><i class="bi bi-file-earmark-ruled"></i> 2. Pengaturan kertas label</div><div class="row g-3">' +
+    lblSel('preset', 'Ukuran bawaan', Object.keys(LBL_PRESETS).map(k => ({ v: k, l: LBL_PRESETS[k].t })).concat([{ v: 'custom', l: 'Kustom (isi sendiri)' }]), 'col-12') +
+    lblSel('paper', 'Kertas', ['A4', 'F4', 'Letter', 'A5', 'Custom']) + lblSel('orient', 'Arah', [{ v: 'portrait', l: 'Tegak' }, { v: 'landscape', l: 'Mendatar' }]) +
+    (c.paper === 'Custom' ? lblNum('pw', 'Lebar kertas (mm)') + lblNum('ph', 'Tinggi kertas (mm)') : '') +
+    lblNum('lw', 'Lebar label (mm)') + lblNum('lh', 'Tinggi label (mm)') + lblNum('ml', 'Margin kiri (mm)') + lblNum('mt', 'Margin atas (mm)') +
+    lblNum('gx', 'Jarak antar kolom (mm)') + lblNum('gy', 'Jarak antar baris (mm)') + lblNum('qr', 'Ukuran QR (mm)') + lblNum('font', 'Ukuran huruf (pt)', 'step="0.5" min="4" max="20"') +
+    lblSel('layout', 'Tata letak', [{ v: 'kiri', l: 'QR kiri, teks kanan' }, { v: 'atas', l: 'QR atas, teks bawah' }], 'col-12 col-sm-6') +
+    lblNum('start', 'Mulai dari label ke-', 'step="1" min="1"') + lblNum('copies', 'Salinan per aset', 'step="1" min="1" max="100"') +
+    '</div><div id="lblInfo" class="mt-3"></div>' +
+    '<div class="label mt-3 form-label">Isi label</div><div class="row g-2">' +
+    '<div class="col-12 col-sm-6">' + chk('logo', 'Logo') + '</div><div class="col-12 col-sm-6">' + chk('instansi', 'Nama instansi') + '</div><div class="col-12 col-sm-6">' + chk('nama', 'Nama barang') + '</div>' +
+    '<div class="col-12 col-sm-6">' + chk('kode', 'Kode barang') + '</div><div class="col-12 col-sm-6">' + chk('tahun', 'Tahun perolehan') + '</div><div class="col-12 col-sm-6">' + chk('sumber', 'Sumber dana') + '</div>' +
+    '<div class="col-12 col-sm-6">' + chk('lokasi', 'Lokasi') + '</div><div class="col-12 col-sm-6">' + chk('border', 'Garis tepi label') + '</div></div>' +
+    '<div class="row g-3 mt-1"><div class="col-12"><label class="form-label small-x" for="lb_instansi">Nama instansi di label</label><input class="form-control" id="lb_instansi" type="text" maxlength="80" placeholder="' + esc(lblInstansi({})) + '" data-inp="lblText" data-k="instansi" value="' + esc(c.instansi) + '"><div class="hint">Kosongkan untuk memakai "Pemerintah Desa ..." dari Pengaturan.</div></div>' +
+    '<div class="col-12"><label class="form-label small-x" for="lb_logo">Logo</label><div class="d-flex align-items-center gap-2 flex-wrap">' + (c.logo ? '<img src="' + c.logo + '" alt="Logo" style="width:48px;height:48px;object-fit:contain;border:1px solid var(--line);border-radius:8px;background:#fff"><button class="btn btn-line btn-sm-x" type="button" data-act="lblLogoDel"><i class="bi bi-trash"></i> Hapus logo</button>' : '') + '<input class="form-control" id="lb_logo" type="file" accept="image/png,image/jpeg" data-chg="lblLogo" style="max-width:300px"></div><div class="hint">Pilih gambar PNG atau JPG, sebaiknya persegi. Logo tersimpan di perangkat ini; di HP lain perlu dipilih lagi.</div></div></div>' +
+    '<div class="btn-row mt-3"><button class="btn btn-soft" type="button" data-act="lblTest"><i class="bi bi-grid-3x3"></i> Cetak halaman uji</button><button class="btn btn-line" type="button" data-act="lblReset"><i class="bi bi-arrow-counterclockwise"></i> Atur ulang</button></div>' +
+    '<div class="hint mt-2">Halaman uji mencetak kotak kosong bernomor. Cetak di kertas biasa lalu tumpuk di atas lembar stiker (arahkan ke cahaya) untuk memastikan posisinya pas. Cetak dengan skala <b>100% / Actual size</b>, bukan "Fit to page".</div></div></div>';
+  renderLblList(); updateLblInfo();
+};
+function renderLblList() {
+  const box = $('#lblList'), list = lblFiltered(), n = UI.lbl.n;
+  if (!box) return;
+  box.innerHTML = list.length ? '<div class="small-x muted mb-2">' + num(list.length) + ' aset</div><div class="list-grid">' + list.slice(0, n).map(a =>
+    '<label class="item lbl-row"><input type="checkbox" data-chg="lblPick" data-id="' + esc(a.ID) + '"' + (UI.lbl.sel[a.ID] ? ' checked' : '') + ' aria-label="Pilih ' + esc(a.Nama) + '">' + thumb(a) +
+    '<div class="grow"><div class="it-t">' + esc(a.Nama) + '</div><div class="it-s"><span class="mono">' + esc(a.KodeRegister) + '</span> - ' + esc(a._lok ? a._lok.Nama : '-') + '</div></div></label>').join('') + '</div>' +
+    (list.length > n ? '<div class="more-row"><button class="btn btn-line" type="button" data-act="lblMore">Tampilkan lebih banyak (' + (list.length - n) + ')</button></div>' : '') : emptyBox('bi-inboxes', 'Tidak ada aset yang cocok.');
+}
+function updateLblInfo() {
+  const c = lblCfg(), g = lblGrid(c), ids = Object.keys(UI.lbl.sel).filter(id => UI.lbl.sel[id] && M.aset[id] && M.aset[id].Status !== 'Dihapus');
+  const copies = Math.max(1, Math.floor(Number(c.copies)) || 1), total = ids.length * copies, skip = Math.max(0, (Math.floor(Number(c.start)) || 1) - 1);
+  const pages = g.per ? Math.ceil((skip + total) / g.per) : 0;
+  const a = $('#lblInfoSel'), b = $('#lblInfo');
+  if (a) a.innerHTML = '<b>' + ids.length + '</b> aset dipilih' + (total ? ' <span class="muted small-x">- ' + total + ' label, ' + pages + ' lembar</span>' : '');
+  if (b) b.innerHTML = g.per > 0 ? '<div class="badge-x info" style="white-space:normal"><i class="bi bi-info-circle"></i> Muat ' + g.cols + ' kolom x ' + g.rows + ' baris = ' + g.per + ' label per lembar (kertas ' + mm1(g.W) + ' x ' + mm1(g.H) + ' mm)</div>'
+    : '<div class="badge-x bad" style="white-space:normal"><i class="bi bi-exclamation-triangle"></i> Label tidak muat di kertas. Perkecil ukuran label atau margin.</div>';
+}
+INP.lblQ = debounce(el => { UI.lbl.q = el.value; UI.lbl.n = 60; renderLblList(); }, 180);
+CHG.lblF = el => { UI.lbl[el.dataset.k] = el.value; UI.lbl.n = 60; renderLblList(); };
+CHG.lblPick = el => { if (el.checked) UI.lbl.sel[el.dataset.id] = true; else delete UI.lbl.sel[el.dataset.id]; updateLblInfo(); };
+ACT.lblMore = () => { UI.lbl.n += 60; renderLblList(); };
+ACT.lblAll = () => { lblFiltered().forEach(a => { UI.lbl.sel[a.ID] = true; }); renderLblList(); updateLblInfo(); };
+ACT.lblNone = () => { UI.lbl.sel = {}; renderLblList(); updateLblInfo(); };
+function lblSetCustom() { const c = lblCfg(); c.preset = 'custom'; const s = $('#lb_preset'); if (s) s.value = 'custom'; }
+INP.lblSet = el => {
+  const c = lblCfg(), k = el.dataset.k, v = Number(el.value);
+  if (el.value === '' || isNaN(v)) return;
+  c[k] = v;
+  if (['lw', 'lh', 'ml', 'mt', 'gx', 'gy', 'pw', 'ph'].indexOf(k) >= 0) lblSetCustom();
+  lblSave(); updateLblInfo();
+};
+CHG.lblSelect = el => {
+  const c = lblCfg(), k = el.dataset.k;
+  if (k === 'preset') {
+    if (el.value !== 'custom') { const p = LBL_PRESETS[el.value]; Object.assign(c, { preset: el.value, paper: p.paper, lw: p.lw, lh: p.lh, ml: p.ml, mt: p.mt, gx: p.gx, gy: p.gy, orient: 'portrait' }); }
+    else c.preset = 'custom';
+    lblSave(); PAGES.label(); return;
+  }
+  c[k] = el.value;
+  if (k === 'paper' || k === 'orient') lblSetCustom();
+  lblSave();
+  if (k === 'paper') { PAGES.label(); return; }
+  updateLblInfo();
+};
+INP.lblText = el => { const c = lblCfg(); c[el.dataset.k] = el.value; lblSave(); };
+CHG.lblLogo = el => {
+  const f = el.files && el.files[0];
+  if (!f) return;
+  if (f.size > 4 * 1024 * 1024) { toast('Ukuran gambar maksimal 4 MB.', 'bad'); el.value = ''; return; }
+  const rd = new FileReader();
+  rd.onload = () => {
+    const img = new Image();
+    img.onload = () => {
+      const m = 200, r = Math.min(1, m / Math.max(img.width, img.height)), cv = document.createElement('canvas');
+      cv.width = Math.max(1, Math.round(img.width * r)); cv.height = Math.max(1, Math.round(img.height * r));
+      cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+      const c = lblCfg(); c.logo = cv.toDataURL('image/png'); c.show.logo = true; lblSave(); PAGES.label(); toast('Logo disimpan.', 'ok');
+    };
+    img.onerror = () => toast('Gambar tidak dapat dibaca.', 'bad');
+    img.src = rd.result;
+  };
+  rd.readAsDataURL(f);
+};
+ACT.lblLogoDel = () => { const c = lblCfg(); c.logo = ''; lblSave(); PAGES.label(); };
+CHG.lblCheck = el => { const c = lblCfg(); if (el.dataset.k === 'border') c.border = el.checked; else c.show[el.dataset.k] = el.checked; lblSave(); };
+ACT.lblPrint = el => withBtn(el, async () => {
+  const list = Object.keys(UI.lbl.sel).map(id => M.aset[id]).filter(a => a && a.Status !== 'Dihapus').sort(byKode);
+  await labelPdf(list);
+});
+ACT.lblTest = el => withBtn(el, () => labelPdf([], { test: true }));
+ACT.lblReset = () => { S.lbl = null; store.set('simaset_label_v1', '{}'); PAGES.label(); toast('Pengaturan label dikembalikan ke bawaan.', 'ok'); };
 
 // ════════════════════════════════════════════════════════
 // BAGIAN 13: MASTER DATA
