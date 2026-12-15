@@ -134,7 +134,7 @@ async function apiOnce(action, args, timeout, reqId) {
   const ctrl = new AbortController(), timer = setTimeout(() => ctrl.abort(), timeout), t0 = performance.now();
   try {
     const res = await fetch(GAS_URL, {
-      method: 'POST', redirect: 'follow', cache: 'no-store', signal: ctrl.signal,
+      method: 'POST', redirect: 'follow', signal: ctrl.signal,
       headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // text/plain: menghindari preflight CORS yang ditolak GAS
       body: JSON.stringify({ action: action, token: S.token || '', reqId: reqId, args: args || [] })
     });
@@ -147,7 +147,8 @@ async function apiOnce(action, args, timeout, reqId) {
       return { success: false, network: true, retryable: res.status >= 500 || res.status === 429 || res.status === 0, message: 'Server membalas HTTP ' + res.status + ' (bukan JSON). Pastikan deployment GAS: akses "Anyone" dan URL /exec benar.' };
     }
   } catch (err) {
-    return { success: false, network: true, retryable: true, message: err && err.name === 'AbortError' ? 'Server terlalu lama merespons.' : 'Koneksi terputus. Periksa internet Anda.' };
+    const off = navigator.onLine === false;
+    return { success: false, network: true, retryable: true, message: err && err.name === 'AbortError' ? 'Server terlalu lama merespons. Coba lagi.' : (off ? 'Anda sedang offline. Periksa internet.' : 'Tidak dapat menghubungi backend. Periksa: (1) GAS_URL di js/config.js benar dan berakhiran /exec, (2) deployment GAS "Who has access" = Anyone.') };
   } finally { clearTimeout(timer); }
 }
 async function api(action, args) {
@@ -172,7 +173,7 @@ async function api(action, args) {
   } finally { bump(-1); }
 }
 const call = (fn, ...args) => api(fn, args);
-function warmUp() { if (gasReady()) fetch(GAS_URL, { mode: 'no-cors', cache: 'no-store' }).catch(() => {}); }
+function warmUp() { if (gasReady()) fetch(GAS_URL, { mode: 'no-cors' }).catch(() => {}); }
 let lastSeen = Date.now();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible') return;
