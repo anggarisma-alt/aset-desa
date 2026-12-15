@@ -793,7 +793,8 @@ function openAsetForm(id) {
     { n: 'Satuan', l: 'Satuan', t: 'select', req: true, col: 3, o: mapOpts(DB.Satuan, 'Nama', 'Nama') },
     { n: 'Spesifikasi', l: 'Spesifikasi', t: 'textarea' },
     { n: 'TglPerolehan', l: 'Tanggal perolehan', t: 'date', req: true, col: 6 },
-    { n: 'Nilai', l: 'Nilai perolehan total (Rp)', t: 'number', min: 0, step: 1, col: 6, inputmode: 'numeric', hint: 'Total nilai untuk seluruh jumlah.' },
+    { n: 'Nilai', l: 'Nilai perolehan (Rp)', t: 'number', min: 0, step: 1, col: 6, inputmode: 'numeric', hint: 'Total untuk Jumlah di samping. Jika dicatat sebagai beberapa unit terpisah, isi nilai per unit.' },
+    ] .concat(a ? [] : [{ n: 'Salin', l: 'Catat sebagai beberapa unit terpisah', t: 'number', min: 1, max: 50, step: 1, inputmode: 'numeric', hint: 'Isi 1 untuk satu baris biasa. Isi 5 untuk membuat <b>5 baris terpisah</b> (masing-masing Jumlah 1, kode register berurutan, nilai perolehan sama per unit). Cocok untuk laptop, printer, dll.' }]).concat([
     { n: 'SumberDana', l: 'Sumber dana', t: 'select', col: 6, o: mapOpts(DB.SumberDana, 'Nama', 'Nama') },
     { n: 'LokasiID', l: 'Lokasi', t: 'select', col: 6, o: mapOpts(DB.Lokasi, 'ID', 'Nama') },
     { n: 'PJID', l: 'Penanggung jawab', t: 'select', col: 6, o: mapOpts(DB.PenanggungJawab, 'ID', 'Nama') },
@@ -802,7 +803,7 @@ function openAsetForm(id) {
     { n: 'foto', l: 'Foto aset' + (a && a.FotoID ? ' (kosongkan jika tidak diganti)' : ''), t: 'file', accept: 'image/*', hint: 'Dari kamera atau galeri. Otomatis dikecilkan agar hemat kuota.' },
     { n: 'dok', l: 'Dokumen bukti (kuitansi/BAST/sertifikat)' + (a && a.DokumenID ? ' (kosongkan jika tidak diganti)' : ''), t: 'file', accept: 'application/pdf,image/*', hint: 'PDF atau gambar.' },
     { n: 'Keterangan', l: 'Keterangan', t: 'textarea' }
-  ];
+  ]);
   const vals = a ? a : { Jumlah: 1, TglPerolehan: today(), Kondisi: 'Baik', Satuan: DB.Satuan.length ? DB.Satuan[0].Nama : '', LokasiID: '', DapatDipinjam: 'N' };
   formSheet({
     title: a ? 'Ubah Aset' : 'Tambah Aset', wide: true, fields: fields, values: vals,
@@ -813,11 +814,20 @@ function openAsetForm(id) {
       if (fo) rec.FotoID = fo.id;
       const dk = await uploadFrom(di, 'dok');
       if (dk) { rec.DokumenID = dk.id; rec.DokumenNama = dk.name; }
-      const saved = await call('apiSave', 'Aset', rec);
+      const n = a ? 1 : Math.floor(Number(rec.Salin) || 1);
+      if (n > 50) throw new Error('Maksimal 50 unit sekaligus.');
+      let msg;
+      if (n > 1) {
+        const r = await call('apiSaveBatch', rec, n);
+        msg = r.jumlah + ' unit ditambahkan: ' + r.kodeAwal + ' s.d. ' + r.kodeAkhir;
+      } else {
+        const saved = await call('apiSave', 'Aset', rec);
+        msg = a ? 'Aset diperbarui.' : 'Aset ditambahkan: ' + saved.KodeRegister;
+      }
       await refresh(['Aset']);
       closeAllSheets();
       rerender();
-      toast(a ? 'Aset diperbarui.' : 'Aset ditambahkan: ' + saved.KodeRegister, 'ok');
+      toast(msg, 'ok');
     }
   });
 }
